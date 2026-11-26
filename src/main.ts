@@ -112,8 +112,10 @@ function applyLang(l: Lang): void {
   modeSelect.options[0].textContent = s.modeNormal;
   modeSelect.options[1].textContent = s.modeDetail;
   $('lblTone').textContent = s.tone;
-  const toneOpt = toneSelect.querySelector<HTMLOptionElement>('option[value="default"]');
-  if (toneOpt) toneOpt.textContent = s.toneDefault;
+  for (const t of TONE_SETS) {
+    const toneOpt = toneSelect.querySelector<HTMLOptionElement>(`option[value="${t.id}"]`);
+    if (toneOpt) toneOpt.textContent = l === 'en' ? t.nameEn : t.name;
+  }
   $('lblWeight').textContent = s.weight;
   $('lblInitSpeed').textContent = s.initSpeed;
   $('lblSpeedRate').textContent = s.speedRate;

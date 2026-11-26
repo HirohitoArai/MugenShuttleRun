@@ -7,12 +7,16 @@ import { convertLevelUp } from './convert';
 export interface ToneSet {
   id: string;
   name: string;
+  nameEn: string;
   main: string;
   levelup: string;
 }
 
 export const TONE_SETS: ToneSet[] = [
-  { id: 'default', name: 'デフォルト', main: 'tones/default/main.wav', levelup: 'tones/default/levelup.wav' },
+  { id: 'default', name: 'デフォルト', nameEn: 'Default', main: 'tones/default/main.wav', levelup: 'tones/default/levelup.wav' },
+  { id: 'xylophone', name: '木琴', nameEn: 'Xylophone', main: 'tones/xylophone/main.wav', levelup: 'tones/xylophone/levelup.wav' },
+  { id: 'glockenspiel', name: '鉄琴', nameEn: 'Glockenspiel', main: 'tones/glockenspiel/main.wav', levelup: 'tones/glockenspiel/levelup.wav' },
+  { id: 'piano', name: 'ピアノ', nameEn: 'Piano', main: 'tones/piano/main.wav', levelup: 'tones/piano/levelup.wav' },
 ];
 
 // 現行 Run.cs の pitches 配列（ド〜高いドの再生速度比）

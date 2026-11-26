@@ -53,10 +53,12 @@ export function ensureConverter(): Promise<boolean> {
   return loadPromise;
 }
 
-/** 変換元のレベルアップ音バイト列を登録する（アプリ起動時に1回）。 */
+/** 変換元のレベルアップ音バイト列を登録する（アプリ起動時と音色変更時）。 */
 export async function setLevelUpSource(url: string): Promise<void> {
   const data = await fetchFile(url);
   sourceBytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+  // 変換キャッシュは tempo だけがキーなので、音源が変わったら前音色の変換結果を捨てる
+  cache.clear();
 }
 
 /**
