@@ -112,7 +112,6 @@ function applyLang(l: Lang): void {
   $('lblLevelInterval').textContent = s.levelInterval;
   $('levelIntervalUnit').textContent = s.levelIntervalUnit;
   $('startBtn').textContent = s.start;
-  $('startNote').textContent = s.startNote;
   renderCountLabel();
   $('captionPre').textContent = s.captionPre;
   $('captionPost').textContent = s.captionPost;
