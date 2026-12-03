@@ -386,11 +386,11 @@ export class Engine {
     for (let l = 2; l <= 6; l++) this.ensureLevelBuffer(l);
 
     const t0 = this.ctx.currentTime + 0.15;
-    // カウントダウン: 現行は1秒待ってから 5..1 を1秒ごとに鳴らし、その1秒後に開始
+    // カウントダウン: 押した瞬間から 5..1 を1秒ごとに鳴らし、その1秒後に開始
     for (let i = 0; i < 5; i++) {
-      this.events.push({ time: t0 + 1 + i, kind: 'countBeep', count: 5 - i });
+      this.events.push({ time: t0 + i, kind: 'countBeep', count: 5 - i });
     }
-    this.runStartTime = t0 + 6;
+    this.runStartTime = t0 + 5;
     this.events.push({ time: this.runStartTime, kind: 'runStart' });
 
     this.gLevel = 1;
