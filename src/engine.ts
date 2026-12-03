@@ -57,6 +57,7 @@ export class Engine {
   private ctx: AudioContext | null = null;
   private mainBuf: AudioBuffer | null = null;
   private levelBuf: AudioBuffer | null = null;
+  private toneSet: ToneSet | null = null;
   private levelBufs = new Map<number, AudioBuffer>();
   private converting = new Set<number>();
 
@@ -115,10 +116,9 @@ export class Engine {
     // 現行仕様: レベルアップ音の長さ = 原音 × PitchK、そのレベルの PitchK = 8 / speed。
     // atempo の tempo（速さ倍率）はその逆数 = speed / 8。
     const tempo = this.speedAtLevel(level) / 8;
-    convertLevelUp(tempo)
-      .then(async (buf) => {
-        if (!buf || !this.ctx) return;
-        const audio = await this.ctx.decodeAudioData(buf);
+    this.fetchLevelBuffer(level, tempo)
+      .then((audio) => {
+        if (!audio) return;
         this.levelBufs.set(level, audio);
         // 長時間運転用: 古いレベルの変換済み音は捨てる（際限なく溜めない）
         for (const k of this.levelBufs.keys()) {
@@ -127,6 +127,35 @@ export class Engine {
       })
       .catch(() => undefined)
       .finally(() => this.converting.delete(level));
+  }
+
+  /**
+   * 焼き込み済みレベルアップ音の URL。標準設定（初期速度 8.0 / 速度変化 0.50）の
+   * レベル2〜6は、ビルド時に atempo 変換済みのファイルを同梱してあるので、
+   * 変換エンジン（ffmpeg.wasm）を読み込まずにそのまま使える。
+   * それ以外（設定変更時・レベル7以降）は従来どおり実行時変換に回す。
+   */
+  private bakedLevelUpUrl(level: number): string | null {
+    if (level < 2 || level > 6 || !this.toneSet) return null;
+    const isDefaultParams =
+      Math.abs(this.params.initialSpeed - 8.0) < 1e-9 && Math.abs(this.params.speedRate - 0.5) < 1e-9;
+    if (!isDefaultParams) return null;
+    return this.toneSet.levelup.replace(/levelup\.wav$/, `levelup-l${level}.wav`);
+  }
+
+  private async fetchLevelBuffer(level: number, tempo: number): Promise<AudioBuffer | null> {
+    if (!this.ctx) return null;
+    const bakedUrl = this.bakedLevelUpUrl(level);
+    if (bakedUrl) {
+      try {
+        return await this.loadBuffer(bakedUrl);
+      } catch {
+        // 焼き込み音源が取れなければ実行時変換に落とす
+      }
+    }
+    const buf = await convertLevelUp(tempo);
+    if (!buf || !this.ctx) return null;
+    return this.ctx.decodeAudioData(buf);
   }
 
   // 同時再生の上限（本人の指示で 2 トラックまで）。
@@ -374,6 +403,7 @@ export class Engine {
     await this.ctx.resume();
     this.mainBuf = await this.loadBuffer(tone.main);
     this.levelBuf = await this.loadBuffer(tone.levelup);
+    this.toneSet = tone;
     this.levelBufs.clear();
 
     try {

@@ -1,6 +1,6 @@
 import './style.css';
 import { Engine, TONE_SETS, type DisplayState } from './engine';
-import { ensureConverter, setLevelUpSource, onConverterStatus, type ConverterStatus } from './convert';
+import { setLevelUpSource } from './convert';
 import { fmtDuration, fmtDurationFull, fmtDistance, fmtCalories, setFormatLang } from './format';
 import { STR, type Lang } from './i18n';
 import { initAds } from './ads';
@@ -13,7 +13,6 @@ const levelVal = $('levelVal');
 const speedVal = $('speedVal');
 const timeVal = $('timeVal');
 const noteVal = $('noteVal');
-const engineStatus = $('engineStatus');
 
 const initialSpeed = $<HTMLInputElement>('initialSpeed');
 const speedRate = $<HTMLInputElement>('speedRate');
@@ -65,20 +64,11 @@ function renderCountLabel(): void {
   $('lblShuttleCount').textContent = curPhase === 'countdown' ? STR[lang].untilStart : STR[lang].shuttleCount;
 }
 
-// 変換エンジンの状態表示（言語切替で再描画できるよう状態を保持する）
-let convStatus: ConverterStatus = 'idle';
-function renderConvStatus(): void {
-  engineStatus.textContent = STR[lang].engine[convStatus];
-}
-onConverterStatus((s) => {
-  convStatus = s;
-  renderConvStatus();
-});
-
-// 起動時に変換エンジンと変換元音源を用意しておく
+// 起動時に変換元音源を用意しておく。
+// 変換エンジン本体（ffmpeg.wasm）はページ表示時には読み込まず、
+// 焼き込み済み音源で賄えない変換が必要になった時点で初めて読み込む。
 const defaultTone = TONE_SETS[0];
 setLevelUpSource(defaultTone.levelup).catch(() => undefined);
-ensureConverter();
 
 const engine = new Engine();
 
@@ -140,7 +130,6 @@ function applyLang(l: Lang): void {
   calorieLabel.textContent = `${s.calories} kcal`;
   $('langJa').classList.toggle('active', l === 'ja');
   $('langEn').classList.toggle('active', l === 'en');
-  renderConvStatus();
 }
 $('langJa').addEventListener('click', () => applyLang('ja'));
 $('langEn').addEventListener('click', () => applyLang('en'));
