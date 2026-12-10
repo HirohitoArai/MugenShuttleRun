@@ -167,21 +167,89 @@ function setFit(el: HTMLElement, text: string, maxPx: number): void {
   byLength.set(text.length, size);
 }
 
-// カウンターは「無限」が前提: 20桁でも収まるよう自動で縮める。
-// 横長（配信）では中央にどでかく出すため基準サイズを上げる。
-// ただしサイズ決定は走行開始までで、走行中は途中で変えない（本人の指示）。
-let countSizeLocked = false;
+// カウンターは「無限」が前提。横長（配信）では中央にどでかく出すため基準サイズを上げる。
+// ただし本当の要求は「枠とUI全体の寸法・配置が変わらないこと」なので、
+// 枠の高さは基準サイズで固定し、フォントサイズに追従させない。
+// サイズの決め方は2段構え:
+// 1. カウントダウン開始時に、想定最大桁数（100時間で届く約750万回＝9文字）が
+//    枠に収まる大きさで固定する。通常の範囲では途中でサイズは変わらない。
+// 2. 想定を超えて桁が増え、固定サイズでは枠を超える場合に限り、収まる大きさまで
+//    縮める（下げる方向のみ。大きく戻すことはしない）。
+const COUNT_REFERENCE_TEXT = '7,526,020';
+let countLockedSize: number | null = null;
+const countCheckedLengths = new Set<number>();
+
+function baseCountSize(): number {
+  return window.innerWidth >= 900 ? (window.innerHeight <= 850 ? 170 : 250) : 92;
+}
+
+/** 枠の高さを基準サイズ基準で固定する。フォントを縮めても枠と下の要素は動かない */
+function fixCountFrameHeight(base: number): void {
+  const h = `${base * 1.05}px`;
+  bigCount.style.height = h;
+  bigCount.style.lineHeight = h;
+}
+
+/** text が枠の内幅に収まる最大のフォントサイズ（size 以下）を実測で求める */
+function fittedCountSize(text: string, size: number): number {
+  const avail = bigCount.clientWidth;
+  if (avail <= 40) return size; // 非表示中は測れない
+  const prevText = bigCount.textContent;
+  const prevSize = bigCount.style.fontSize;
+  bigCount.textContent = text;
+  bigCount.style.fontSize = `${size}px`;
+  const range = document.createRange();
+  range.selectNodeContents(bigCount);
+  const w = range.getBoundingClientRect().width;
+  bigCount.textContent = prevText;
+  bigCount.style.fontSize = prevSize;
+  if (w <= avail || w <= 0) return size;
+  const fitted = Math.floor((size * avail) / w);
+  return fitted >= 1 ? fitted : (size * avail) / w;
+}
+
+function lockCountSize(): void {
+  const base = baseCountSize();
+  fixCountFrameHeight(base);
+  countLockedSize = fittedCountSize(COUNT_REFERENCE_TEXT, base);
+  countCheckedLengths.clear();
+  bigCount.style.fontSize = `${countLockedSize}px`;
+  // フォント未読込のまま測った場合、読込後に実測し直して必要なら縮める（枠は固定済み）
+  if (!document.fonts.check(`${base}px keifont`)) {
+    document.fonts.ready
+      .then(() => {
+        if (countLockedSize === null) return;
+        const fitted = fittedCountSize(COUNT_REFERENCE_TEXT, countLockedSize);
+        if (fitted < countLockedSize) {
+          countLockedSize = fitted;
+          bigCount.style.fontSize = `${fitted}px`;
+        }
+        countCheckedLengths.clear();
+      })
+      .catch(() => undefined);
+  }
+}
+
 function renderCount(n: number): void {
   const text = n.toLocaleString('en-US');
-  if (countSizeLocked) {
+  if (countLockedSize !== null) {
     if (bigCount.dataset.t !== text) {
       bigCount.dataset.t = text;
       bigCount.textContent = text;
     }
+    // 文字数が初めて増えた時だけ実測し、あふれる場合に限り縮める
+    if (!countCheckedLengths.has(text.length)) {
+      countCheckedLengths.add(text.length);
+      const fitted = fittedCountSize(text, countLockedSize);
+      if (fitted < countLockedSize) {
+        countLockedSize = fitted;
+        bigCount.style.fontSize = `${fitted}px`;
+      }
+    }
     return;
   }
-  const base =
-    window.innerWidth >= 900 ? (window.innerHeight <= 850 ? 170 : 250) : 92;
+  const base = baseCountSize();
+  fixCountFrameHeight(base);
   setFit(bigCount, text, base);
 }
 
@@ -218,7 +286,8 @@ function renderRT(): void {
 engine.onDisplay = (d: DisplayState) => {
   lastDisplay = d;
   if (d.phase === 'idle') {
-    countSizeLocked = false;
+    countLockedSize = null;
+    countCheckedLengths.clear();
     homePanel.hidden = false;
     runPanel.hidden = true;
     cancelAnimationFrame(rafId);
@@ -230,9 +299,9 @@ engine.onDisplay = (d: DisplayState) => {
   renderCountLabel();
   // カウントダウンは別ブロックを出さず、シャトル回数のカウンターでそのまま数える（画面レイアウトを変えない）
   if (d.phase === 'countdown') {
+    // カウントダウンの最初の表示で、9文字が収まる大きさに固定する
+    if (countLockedSize === null) lockCountSize();
     renderCount(d.count);
-    // カウントダウンの最初の表示でサイズを確定し、以後この走行中は変えない
-    countSizeLocked = true;
   }
   // カウントダウン中はシャトル回数特有の表示（トラック・次の合図）を消す（場所は確保したままにして大きさを変えない）
   runPanel.classList.toggle('counting', d.phase === 'countdown');
