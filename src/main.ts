@@ -168,11 +168,21 @@ function setFit(el: HTMLElement, text: string, maxPx: number): void {
 }
 
 // カウンターは「無限」が前提: 20桁でも収まるよう自動で縮める。
-// 横長（配信）では中央にどでかく出すため基準サイズを上げる
+// 横長（配信）では中央にどでかく出すため基準サイズを上げる。
+// ただしサイズ決定は走行開始までで、走行中は途中で変えない（本人の指示）。
+let countSizeLocked = false;
 function renderCount(n: number): void {
+  const text = n.toLocaleString('en-US');
+  if (countSizeLocked) {
+    if (bigCount.dataset.t !== text) {
+      bigCount.dataset.t = text;
+      bigCount.textContent = text;
+    }
+    return;
+  }
   const base =
     window.innerWidth >= 900 ? (window.innerHeight <= 850 ? 170 : 250) : 92;
-  setFit(bigCount, n.toLocaleString('en-US'), base);
+  setFit(bigCount, text, base);
 }
 
 // フレーム単位のリアルタイム描画
@@ -208,6 +218,7 @@ function renderRT(): void {
 engine.onDisplay = (d: DisplayState) => {
   lastDisplay = d;
   if (d.phase === 'idle') {
+    countSizeLocked = false;
     homePanel.hidden = false;
     runPanel.hidden = true;
     cancelAnimationFrame(rafId);
@@ -218,7 +229,11 @@ engine.onDisplay = (d: DisplayState) => {
   curPhase = d.phase;
   renderCountLabel();
   // カウントダウンは別ブロックを出さず、シャトル回数のカウンターでそのまま数える（画面レイアウトを変えない）
-  if (d.phase === 'countdown') renderCount(d.count);
+  if (d.phase === 'countdown') {
+    renderCount(d.count);
+    // カウントダウンの最初の表示でサイズを確定し、以後この走行中は変えない
+    countSizeLocked = true;
+  }
   // カウントダウン中はシャトル回数特有の表示（トラック・次の合図）を消す（場所は確保したままにして大きさを変えない）
   runPanel.classList.toggle('counting', d.phase === 'countdown');
   if (d.phase === 'countdown') {
