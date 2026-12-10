@@ -215,6 +215,10 @@ input[type='range']::-moz-range-thumb {
   padding: 16px 14px 12px;
   border-right: 1px solid #cfe0ee;
   border-bottom: 1px solid #cfe0ee;
+  /* グリッド項目の最小幅は自動だと中身（nowrap の文字列）の最小幅になり、
+     長い文字列が列を押し広げてしまう。setFit は「セルの幅は固定」を前提に
+     測っているので、列幅は 1fr の配分のまま動かさない */
+  min-width: 0;
 }
 
 /* 右列のセル（横幅いっぱいのセルも含む）は右の区切り線なし */

@@ -89,6 +89,15 @@ export function fmtDuration(sec: number): string {
 }
 
 /**
+ * 「次のレベルまで」専用: 整数秒の秒表記固定（分・時間へ繰り上げない）。
+ * この値は作り上、最大で1シャトル分ずれる推定値なので、小数には意味がない。
+ */
+export function fmtSeconds(sec: number): string {
+  const s = Math.floor(Math.max(0, sec));
+  return formatLang === 'en' ? `${s}s` : `${s}秒`;
+}
+
+/**
  * 経過時間専用の全桁表示。最大の単位から秒まで全ての項を出すが、
  * 0の上位項は書かない（「0時間0分14.78秒」ではなく「14.78秒」）。
  * 秒はどれだけ長くなっても必ず小数2桁まで表示する。

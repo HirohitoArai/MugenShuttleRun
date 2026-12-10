@@ -1,7 +1,7 @@
 import './style.css';
 import { Engine, TONE_SETS, type DisplayState } from './engine';
 import { setLevelUpSource } from './convert';
-import { fmtDuration, fmtDurationFull, fmtDistance, fmtCalories, setFormatLang } from './format';
+import { fmtDuration, fmtDurationFull, fmtSeconds, fmtDistance, fmtCalories, setFormatLang } from './format';
 import { STR, type Lang } from './i18n';
 import { initAds } from './ads';
 
@@ -204,7 +204,7 @@ function renderRT(): void {
   setFit(timeVal, fmtDurationFull(info.elapsed), 42);
   noteVal.textContent = STR[lang].notes[info.noteIndex] ?? STR[lang].notes[0];
   setFit(shuttleTimeVal, fmtDuration(info.shuttleDuration), 42);
-  setFit(nextLevelVal, fmtDuration(info.nextLevelInSec), 42);
+  setFit(nextLevelVal, fmtSeconds(info.nextLevelInSec), 42);
   setFit(nextLevelShuttlesVal, lang === 'ja' ? `${info.nextLevelShuttles} 本` : String(info.nextLevelShuttles), 42);
   const dist = fmtDistance(info.distanceM);
   setFit(distanceVal, dist.text, 42);
