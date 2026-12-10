@@ -170,12 +170,10 @@ function setFit(el: HTMLElement, text: string, maxPx: number): void {
 // カウンターは「無限」が前提。横長（配信）では中央にどでかく出すため基準サイズを上げる。
 // ただし本当の要求は「枠とUI全体の寸法・配置が変わらないこと」なので、
 // 枠の高さは基準サイズで固定し、フォントサイズに追従させない。
-// サイズの決め方は2段構え:
-// 1. カウントダウン開始時に、想定最大桁数（100時間で届く約750万回＝9文字）が
-//    枠に収まる大きさで固定する。通常の範囲では途中でサイズは変わらない。
-// 2. 想定を超えて桁が増え、固定サイズでは枠を超える場合に限り、収まる大きさまで
-//    縮める（下げる方向のみ。大きく戻すことはしない）。
-const COUNT_REFERENCE_TEXT = '7,526,020';
+// サイズの決め方（A案）:
+// 1. カウントダウン開始時は基準サイズ（最大）のまま表示する。
+// 2. 回数の桁が増えて枠に収まらなくなるたびに、収まる大きさまで縮める
+//    （下げる方向のみ。大きく戻すことはしない）。
 let countLockedSize: number | null = null;
 const countCheckedLengths = new Set<number>();
 
@@ -211,20 +209,21 @@ function fittedCountSize(text: string, size: number): number {
 function lockCountSize(): void {
   const base = baseCountSize();
   fixCountFrameHeight(base);
-  countLockedSize = fittedCountSize(COUNT_REFERENCE_TEXT, base);
+  countLockedSize = base;
   countCheckedLengths.clear();
   bigCount.style.fontSize = `${countLockedSize}px`;
-  // フォント未読込のまま測った場合、読込後に実測し直して必要なら縮める（枠は固定済み）
+  // フォント未読込のまま桁上がりを測った場合に備え、読込完了後に
+  // 現在の表示で実測し直して必要なら縮める（枠は固定済み）
   if (!document.fonts.check(`${base}px keifont`)) {
     document.fonts.ready
       .then(() => {
         if (countLockedSize === null) return;
-        const fitted = fittedCountSize(COUNT_REFERENCE_TEXT, countLockedSize);
+        countCheckedLengths.clear();
+        const fitted = fittedCountSize(bigCount.textContent ?? '', countLockedSize);
         if (fitted < countLockedSize) {
           countLockedSize = fitted;
           bigCount.style.fontSize = `${fitted}px`;
         }
-        countCheckedLengths.clear();
       })
       .catch(() => undefined);
   }
