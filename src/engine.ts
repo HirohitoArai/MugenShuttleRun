@@ -1,5 +1,7 @@
-// 再生エンジン: 現行 Unity 版 Run.cs の進行を Web Audio のクロックで再現する。
-// Task.Delay の連鎖は使わず、全イベントを AudioContext.currentTime 基準で先行スケジュールする。
+// 再生エンジン: 現行 Unity 版 Run.cs の進行を再現する。
+// 進行と表示の基準は実時間（performance.now）の時計とし、イベントは実時間で生成・反映する。
+// 音の予約だけは、その時点のずれ（AudioContext.currentTime との差）で変換して置き直す。
+// 音の時計が遅れても、遅れた合図は捨てられ、次の合図は実時間の正しい位置に置かれる。
 // レベルアップ音は convert.ts の事前変換キャッシュから取る（要件定義 §3）。
 
 import { convertLevelUp } from './convert';
@@ -37,12 +39,16 @@ export interface DisplayState {
   elapsedSec: number;
 }
 
-type EvKind = 'countBeep' | 'runStart' | 'note' | 'wrap';
+type EvKind = 'countBeep' | 'runStart' | 'phase' | 'note' | 'wrap';
 interface Ev {
-  time: number;
+  time: number; // 実時間（performance.now 基準）の時刻
   kind: EvKind;
   rate?: number;
   count?: number;
+  // phase / note / wrap 用: そのフェイズの開始時刻・レベル・向き
+  phaseStart?: number;
+  phaseLevel?: number;
+  phaseDir?: 'up' | 'down';
   // wrap 用: 生成時点で確定した表示値
   shuttlesAfter?: number;
   levelAfter?: number;
@@ -59,6 +65,13 @@ export class Engine {
   private levelBuf: AudioBuffer | null = null;
   private levelBufs = new Map<number, AudioBuffer>();
   private converting = new Set<number>();
+  // レベルごとのフェイズ音源（8音＋折り返しを1つに焼いたもの。上行・下行）
+  private phaseBufs = new Map<number, { up: AudioBuffer; down: AudioBuffer }>();
+  private baking = new Set<number>();
+  // 焼き込み音源で鳴らしたフェイズ（開始時刻の集合）。そのフェイズの単音は鳴らさない
+  private bakedPhases = new Set<number>();
+  // 実時間→音の時計への変換ずれ（schedule のたびに測り直す）
+  private audioOffset = 0;
 
   private events: Ev[] = [];
   private evPtr = 0; // 表示反映済みの位置
@@ -91,6 +104,11 @@ export class Engine {
 
   private emit(): void {
     this.onDisplay?.({ ...this.display });
+  }
+
+  /** 実時間の時計（秒）。進行と表示の基準はこちらを正とする。 */
+  private wallNow(): number {
+    return performance.now() / 1000;
   }
 
   private async loadBuffer(url: string): Promise<AudioBuffer> {
@@ -127,6 +145,93 @@ export class Engine {
       })
       .catch(() => undefined)
       .finally(() => this.converting.delete(level));
+  }
+
+  /** レベル n 用のフェイズ音源（上行・下行）を用意する（先読み）。焼けなければ単音演奏のままになる。 */
+  private ensurePhaseBuffers(level: number): void {
+    if (level < 1 || this.phaseBufs.has(level) || this.baking.has(level) || !this.ctx || !this.mainBuf) return;
+    this.baking.add(level);
+    const main = this.mainBuf;
+    (async () => {
+      try {
+        const up = await this.bakePhaseBuffer(level, 'up');
+        const down = await this.bakePhaseBuffer(level, 'down');
+        // 焼いている間に音色が切り替わっていたら捨てる
+        if (!up || !down || this.mainBuf !== main) return;
+        this.phaseBufs.set(level, { up, down });
+        // 長時間運転用: 古いレベルの音源は捨てる（際限なく溜めない）
+        for (const k of this.phaseBufs.keys()) {
+          if (k < level - 6) this.phaseBufs.delete(k);
+        }
+      } catch {
+        // 焼けなければ、そのフェイズは単音演奏にフォールバックする
+      } finally {
+        this.baking.delete(level);
+      }
+    })();
+  }
+
+  /**
+   * そのレベル・向きのフェイズ（8音＋折り返しの合図）を1つの音源に焼く。
+   * 同時2つまでの制限は、単音演奏（playAt）と同じ手順で焼き込みの中で再現する。
+   * 最後の音の余韻は、次フェイズの最初の2音が来た時点で消える形に短く切る
+   * （余韻を元の長さで残すと、高速域で再生中の音源が何十個も重なるため）。
+   */
+  private async bakePhaseBuffer(level: number, dir: 'up' | 'down'): Promise<AudioBuffer | null> {
+    const main = this.mainBuf;
+    if (!main) return null;
+    const speed = Math.max(this.speedAtLevel(level), 0.1);
+    const I = 8 / speed; // Tonelength 秒
+    const wrapAt = I * 9;
+    const total = wrapAt + I * 2 + 0.06;
+    const sr = main.sampleRate;
+    const off = new OfflineAudioContext(2, Math.ceil(total * sr), sr);
+    // 鳴らし始めの一覧（単音演奏と同じ並び: 8音→折り返しの rate 1.0 と 0.5）
+    const starts: { t: number; rate: number }[] = [];
+    for (let k = 0; k < 8; k++) {
+      starts.push({ t: I * (k + 1), rate: dir === 'up' ? PITCHES[k] : PITCHES[7 - k] });
+    }
+    starts.push({ t: wrapAt, rate: 1.0 });
+    starts.push({ t: wrapAt, rate: 0.5 });
+    // 声の管理は playAt と同じ。ただし前フェイズの折り返しの2音が鳴り続けている前提で数える
+    // （その音自体は前フェイズの音源の余韻に入っているので、ここでは数えるだけ）。
+    const voices: { gain: GainNode | null; src: AudioBufferSourceNode | null; end: number }[] = [
+      { gain: null, src: null, end: main.duration / 1.0 },
+      { gain: null, src: null, end: main.duration / 0.5 },
+    ];
+    const startVoice = (t: number, rate: number | null): void => {
+      // t 時点で鳴り終わっている声は数えない
+      for (let i = voices.length - 1; i >= 0; i--) {
+        if (voices[i].end <= t) voices.splice(i, 1);
+      }
+      // 上限に達していたら古い順に止める
+      while (voices.length >= Engine.MAX_VOICES) {
+        const oldest = voices.shift()!;
+        if (oldest.gain && oldest.src) {
+          oldest.gain.gain.setValueAtTime(1, t);
+          oldest.gain.gain.linearRampToValueAtTime(0, t + 0.04);
+          oldest.src.stop(t + 0.05);
+        }
+      }
+      if (rate === null) {
+        // 次フェイズの音の枠だけを確保するダミー（余韻のフェード判定用。音は出さない）
+        voices.push({ gain: null, src: null, end: t + main.duration });
+        return;
+      }
+      const src = off.createBufferSource();
+      src.buffer = main;
+      src.playbackRate.value = rate;
+      const gain = off.createGain();
+      src.connect(gain);
+      gain.connect(off.destination);
+      src.start(t);
+      voices.push({ gain, src, end: t + main.duration / rate });
+    };
+    for (const s of starts) startVoice(s.t, s.rate);
+    // 余韻: 次フェイズの最初の2音が来た時点で、残っている折り返しの音が順に消える
+    startVoice(wrapAt + I, null);
+    startVoice(wrapAt + I * 2, null);
+    return off.startRendering();
   }
 
   // 同時再生の上限（本人の指示で 2 トラックまで）。
@@ -169,9 +274,12 @@ export class Engine {
   private genPhase(): void {
     const I = 8 / Math.max(this.gSpeed, 0.1); // Tonelength 秒 = 8000ms / Speed
     const start = this.gPhaseStart;
+    // フェイズの頭: 焼き込み音源が用意できていれば、音はここで一括再生する
+    // （用意できていなければ、このフェイズの note / wrap が単音演奏になる）
+    this.events.push({ time: start, kind: 'phase', phaseStart: start, phaseLevel: this.gLevel, phaseDir: this.gDir });
     for (let k = 0; k < 8; k++) {
       const rate = this.gDir === 'up' ? PITCHES[k] : PITCHES[7 - k];
-      this.events.push({ time: start + I * (k + 1), kind: 'note', rate });
+      this.events.push({ time: start + I * (k + 1), kind: 'note', rate, phaseStart: start });
     }
     const wrapTime = start + I * 9;
     // Wrap: シャトル+1、レベル判定
@@ -186,11 +294,15 @@ export class Engine {
       this.ensureLevelBuffer(this.gLevel);
       this.ensureLevelBuffer(this.gLevel + 1);
       this.ensureLevelBuffer(this.gLevel + 2);
+      this.ensurePhaseBuffers(this.gLevel);
+      this.ensurePhaseBuffers(this.gLevel + 1);
+      this.ensurePhaseBuffers(this.gLevel + 2);
     }
     if (leveledUp) this.upcomingLevelUps.push({ shuttlesAfter: this.gShuttles, time: wrapTime });
     this.events.push({
       time: wrapTime,
       kind: 'wrap',
+      phaseStart: start,
       shuttlesAfter: this.gShuttles,
       levelAfter: this.gLevel,
       speedAfter: this.gSpeed,
@@ -202,7 +314,10 @@ export class Engine {
 
   private schedule(): void {
     if (!this.ctx) return;
-    const now = this.ctx.currentTime;
+    const now = this.wallNow();
+    // この時点での実時間と音の時計のずれ。音の予約はこのずれで変換して置き直す。
+    // 音の時計が遅れても、呼ばれるたびに測り直すのでずれは積み上がらない。
+    this.audioOffset = this.ctx.currentTime - now;
     // 必要なら次のフェイズを生成
     while (!this.genDone) {
       const last = this.events[this.events.length - 1];
@@ -210,8 +325,8 @@ export class Engine {
       if (this.gPhaseStart > now + HORIZON) break;
       this.genPhase();
     }
-    // 音の予約。処理落ちで大幅に遅れたイベントは、まとめて鳴らさず捨てる
-    // （遅れの回復時に音が一斉に重なって負荷が跳ねるのを防ぐ）。
+    // 音の予約。実時間で大幅に遅れたイベントは、まとめて鳴らさず捨てる
+    // （遅れの回復時に音が一斉に重なって負荷が跳ねるのを防ぐ）。判定も実時間基準。
     while (this.schedPtr < this.events.length) {
       const ev = this.events[this.schedPtr];
       if (ev.time > now + HORIZON) break;
@@ -239,26 +354,50 @@ export class Engine {
       this.schedPtr -= this.evPtr;
       this.evPtr = 0;
     }
+    // 焼き込み済みフェイズの記録は、表示がそのフェイズを過ぎたら捨てる
+    for (const t0 of this.bakedPhases) {
+      if (t0 < this.livePhaseStart) this.bakedPhases.delete(t0);
+    }
   }
 
   private scheduleEventAudio(ev: Ev): void {
-    if (!this.mainBuf) return;
+    if (!this.mainBuf || !this.ctx) return;
+    // 実時間のイベント時刻を、その時点のずれで音の時計の時刻へ変換する
+    const t = ev.time + this.audioOffset;
     switch (ev.kind) {
       case 'countBeep':
-        this.playAt(this.mainBuf, ev.time, 1.0);
+        this.playAt(this.mainBuf, t, 1.0);
         break;
       case 'runStart':
-        if (this.levelBuf) this.playAt(this.levelBuf, ev.time, 1.0, 'levelup');
+        if (this.levelBuf) this.playAt(this.levelBuf, t, 1.0, 'levelup');
         break;
+      case 'phase': {
+        // 焼き込み音源があればフェイズを一括再生し、そのフェイズの単音は鳴らさない。
+        // 同時2つ制限は焼き込みの中で再現済みなので、ここでは上限の対象にしない。
+        const bufs = this.phaseBufs.get(ev.phaseLevel ?? -1);
+        if (bufs) {
+          const src = this.ctx.createBufferSource();
+          src.buffer = ev.phaseDir === 'down' ? bufs.down : bufs.up;
+          src.connect(this.ctx.destination);
+          src.start(t);
+          this.bakedPhases.add(ev.phaseStart ?? ev.time);
+        }
+        break;
+      }
       case 'note':
-        this.playAt(this.mainBuf, ev.time, ev.rate ?? 1.0);
+        if (this.bakedPhases.has(ev.phaseStart ?? -1)) break;
+        this.playAt(this.mainBuf, t, ev.rate ?? 1.0);
         break;
       case 'wrap': {
-        this.playAt(this.mainBuf, ev.time, 1.0);
-        this.playAt(this.mainBuf, ev.time, 0.5);
+        const baked = this.bakedPhases.has(ev.phaseStart ?? -1);
+        if (!baked) {
+          this.playAt(this.mainBuf, t, 1.0);
+          this.playAt(this.mainBuf, t, 0.5);
+        }
+        this.bakedPhases.delete(ev.phaseStart ?? -1);
         if (ev.leveledUp && ev.levelAfter) {
           const buf = this.levelBufs.get(ev.levelAfter) ?? this.levelBuf;
-          if (buf) this.playAt(buf, ev.time, 1.0, 'levelup');
+          if (buf) this.playAt(buf, t, 1.0, 'levelup');
         }
         break;
       }
@@ -268,6 +407,9 @@ export class Engine {
   /** イベントを1つ表示へ反映し、実行側の状態（live*）も同じ場所で進める */
   private applyDisplay(ev: Ev): void {
     switch (ev.kind) {
+      case 'phase':
+        // 音の予約専用イベント。表示には影響しない（現在の音は note の数で出す）
+        break;
       case 'countBeep':
         this.display.phase = 'countdown';
         this.display.count = ev.count ?? 0;
@@ -322,8 +464,8 @@ export class Engine {
     nextLevelShuttles: number;
     noteIndex: number;
   } | null {
-    if (!this.ctx || this.display.phase === 'idle') return null;
-    const now = this.ctx.currentTime;
+    if (this.display.phase === 'idle') return null;
+    const now = this.wallNow();
     const elapsed = Math.max(0, now - this.runStartTime);
 
     // 現在のフェイズ（シャトル）内での位置
@@ -375,6 +517,7 @@ export class Engine {
     this.mainBuf = await this.loadBuffer(tone.main);
     this.levelBuf = await this.loadBuffer(tone.levelup);
     this.levelBufs.clear();
+    this.phaseBufs.clear();
 
     try {
       this.wakeLock = await navigator.wakeLock?.request('screen');
@@ -382,10 +525,11 @@ export class Engine {
       this.wakeLock = null;
     }
 
-    // 先読み変換（レベル2〜6）
+    // 先読み変換（レベル2〜6）と、先読みのフェイズ音源の焼き込み（レベル1〜6）
     for (let l = 2; l <= 6; l++) this.ensureLevelBuffer(l);
+    for (let l = 1; l <= 6; l++) this.ensurePhaseBuffers(l);
 
-    const t0 = this.ctx.currentTime + 0.15;
+    const t0 = this.wallNow() + 0.15;
     // カウントダウン: 押した瞬間から 5..1 を1秒ごとに鳴らし、その1秒後に開始
     for (let i = 0; i < 5; i++) {
       this.events.push({ time: t0 + i, kind: 'countBeep', count: 5 - i });
@@ -430,6 +574,7 @@ export class Engine {
     this.evPtr = 0;
     this.schedPtr = 0;
     this.voices = [];
+    this.bakedPhases.clear();
     this.upcomingLevelUps = [];
     this.wakeLock?.release().catch(() => undefined);
     this.wakeLock = null;
